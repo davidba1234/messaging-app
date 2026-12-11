@@ -49,7 +49,8 @@ messaging-app/
 - **Framework**: FastAPI + Uvicorn listening on port `8765`.
 - **Protocol**: WebSocket endpoint at `/ws/{UNIQUE_ID}` and REST endpoints (`/health`, `/locations`).
 - **Database**: SQLite (`server/messenger.db`) using `aiosqlite` for async operations.
-  - **Tables**: `users` (usernames, timestamps), `messages` (id, sender, group, content, parent_id, timestamp), `message_recipients` (msg_id, recipient, status).
+  - **Tables**: `users` (logical `USERNAME` only, timestamps), `messages` (id, sender, group, content, parent_id, timestamp), `message_recipients` (msg_id, recipient, status).
+  - `db_register_user` stores only `get_logic_id(username)` (not the 3-part `UNIQUE_ID`), and `init_database()` automatically normalizes and deduplicates any legacy `USERNAME|room|WIN_USERNAME` rows on startup.
 - **Timezone**: All timestamps use `Pacific/Auckland` timezone.
 - **Offline Message Queue**: If a recipient is offline, messages are stored with status `'sent'`. When the user reconnects, queued messages are automatically pushed and marked as `'delivered'`.
 - **User Groups (`server/groups.json`)**: Predefined role groups (`Doctors`, `Management`, `Nurses`, `Admin`).
@@ -61,7 +62,8 @@ messaging-app/
   - Technical ID format: `UNIQUE_ID = f"{USERNAME}|{room_name}|{WIN_USERNAME}"`
   - Resolves `room_name` dynamically by fetching `/locations` from the server and matching `socket.gethostname().lower()`.
   - For shared Windows accounts (`reception`, `admin`, `nurse`, `officenurse`, `office`), displays a `LoginDialog` allowing the staff member to enter their display name.
-- **Config**: Reads server IP/hostname from `messenger_config.ini` in the user's home directory (`C:\Users\<Username>\messenger_config.ini`). Defaults to `messenger.katimed.co.nz`.
+  - Group matching in `_refresh_lists` matches `USERNAME` (`parts[0]`), and only falls back to `WIN_USERNAME` (`parts[2]`) for `SHARED_ACCOUNTS` so personal logins on another user's PC do not inherit that user's group.
+- **Config**: Defaults directly to `messenger.katimed.co.nz` with no startup server pop-up. Can be overridden via `messenger_config.ini` in the user's home directory (`C:\Users\<Username>\messenger_config.ini`), the system tray **Change Server...** menu item, or the `--server <host>` CLI flag.
 - **UI & Notifications**: Sits in system tray, plays sounds/popups for incoming messages, displays online/offline user lists, threaded replies, and message delivery statuses (sent / delivered / read).
 
 ---
