@@ -103,19 +103,47 @@ def init_database():
     except sqlite3.OperationalError:
         pass # Column likely already exists
         
+    # Normalize existing users rows to logical username (strip |room|win_user) and deduplicate
+    rows = conn.execute("SELECT username, first_seen, last_seen FROM users").fetchall()
+    if any("|" in r["username"] for r in rows) or len({r["username"].lower() for r in rows}) < len(rows):
+        merged: dict[str, tuple[str, str, str]] = {}
+        for r in rows:
+            logic = get_logic_id(r["username"])
+            if not logic:
+                continue
+            key = logic.lower()
+            first_seen = r["first_seen"] or ""
+            last_seen = r["last_seen"] or ""
+            if key not in merged:
+                merged[key] = (logic, first_seen, last_seen)
+            else:
+                prev_logic, prev_first, prev_last = merged[key]
+                best_first = min(prev_first, first_seen) if (prev_first and first_seen) else (prev_first or first_seen)
+                best_last = max(prev_last, last_seen) if (prev_last and last_seen) else (prev_last or last_seen)
+                best_logic = logic if last_seen >= prev_last else prev_logic
+                merged[key] = (best_logic, best_first, best_last)
+        conn.execute("DELETE FROM users")
+        conn.executemany(
+            "INSERT INTO users (username, first_seen, last_seen) VALUES (?, ?, ?)",
+            list(merged.values()),
+        )
+
     conn.commit()
     conn.close()
     logger.info(f"[DB] Initialized at {DATABASE_PATH}")
 
 
 async def db_register_user(username: str):
+    logic_user = get_logic_id(username)
+    if not logic_user:
+        return
     async with get_db_async() as conn:
         conn.row_factory = aiosqlite.Row
         now = datetime.now(AUCKLAND_TZ).isoformat()
         await conn.execute("""
             INSERT INTO users (username, last_seen) VALUES (?, ?)
             ON CONFLICT(username) DO UPDATE SET last_seen = ?
-        """, (username, now, now))
+        """, (logic_user, now, now))
         await conn.commit()
 
 

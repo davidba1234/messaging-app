@@ -98,7 +98,10 @@ COMPUTER_NAME = socket.gethostname()
 room_name = COMPUTER_NAME
 UNIQUE_ID = f"{USERNAME}|{COMPUTER_NAME}|{WIN_USERNAME}"
 
-HOST = load_config()
+DEFAULT_HOST = "messenger.katimed.co.nz"
+SHARED_ACCOUNTS = {"reception", "admin", "nurse", "officenurse", "office"}
+
+HOST = load_config() or DEFAULT_HOST
 PORT = 8765
 
 class LoginDialog(QDialog):
@@ -125,22 +128,22 @@ class LoginDialog(QDialog):
         return self.name_input.text().strip()
 
 class ConfigDialog(QDialog):
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, current_host: str = DEFAULT_HOST):
         super().__init__(parent)
-        self.setWindowTitle("Messenger Configuration")
+        self.setWindowTitle("Change Server")
         self.setFixedSize(350, 150)
         
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("Welcome to Office Messenger!\nPlease enter the Server IP Address to connect."))
+        layout.addWidget(QLabel("Enter the Server IP or Hostname to connect."))
         
         form = QFormLayout()
         self.ip_input = QLineEdit()
-        self.ip_input.setText("messenger.katimed.co.nz")
-        self.ip_input.setPlaceholderText("e.g. 192.168.0.109")
-        form.addRow("Server IP:", self.ip_input)
+        self.ip_input.setText(current_host or DEFAULT_HOST)
+        self.ip_input.setPlaceholderText("e.g. messenger.katimed.co.nz")
+        form.addRow("Server:", self.ip_input)
         layout.addLayout(form)
         
-        btn = QPushButton("Save && Connect")
+        btn = QPushButton("Save && Reconnect")
         btn.clicked.connect(self.accept)
         layout.addWidget(btn)
 
@@ -549,6 +552,8 @@ class MainWindow(QMainWindow):
         menu = QMenu()
         a1 = QAction("Open Messenger", self); a1.triggered.connect(self._raise)
         menu.addAction(a1)
+        a_server = QAction("Change Server...", self); a_server.triggered.connect(self._change_server)
+        menu.addAction(a_server)
         menu.addSeparator()
         a2 = QAction("Quit", self); a2.triggered.connect(self._quit)
         menu.addAction(a2)
@@ -971,6 +976,14 @@ class MainWindow(QMainWindow):
         cats = ["Doctors", "Nurses", "Admin", "Management"]
         inserted_logic_ids = set()
         
+        def _matches_user(full_id: str, target_logic: str) -> bool:
+            parts = full_id.split("|")
+            if parts[0].lower() == target_logic.lower():
+                return True
+            if len(parts) > 2 and parts[2].lower() in SHARED_ACCOUNTS and parts[2].lower() == target_logic.lower():
+                return True
+            return False
+
         for cat in cats + ["Other"]:
             if cat == "Other":
                 other_logic_ids = set()
@@ -978,8 +991,9 @@ class MainWindow(QMainWindow):
                 for u in self.online_users:
                     l_id = (u.split("|")[0] if "|" in u else u)
                     win = (u.split("|")[2] if len(u.split("|")) > 2 else "")
-                    
-                    if l_id.lower() not in inserted_logic_ids and win.lower() not in inserted_logic_ids and l_id.lower() not in other_logic_ids:
+                    in_shared_group = win.lower() in SHARED_ACCOUNTS and win.lower() in inserted_logic_ids
+
+                    if l_id.lower() not in inserted_logic_ids and not in_shared_group and l_id.lower() not in other_logic_ids:
                         other_logic_ids.add(l_id.lower())
                         cat_users.append(l_id)
             else:
@@ -990,21 +1004,12 @@ class MainWindow(QMainWindow):
                 
             matching_full_ids = []
             for logic in cat_users:
-                online_matches = []
-                for u in self.online_users:
-                    parts = u.split("|")
-                    if parts[0].lower() == logic.lower() or (len(parts) > 2 and parts[2].lower() == logic.lower()):
-                        online_matches.append(u)
-                        
+                online_matches = [u for u in self.online_users if _matches_user(u, logic)]
+
                 if online_matches:
                     matching_full_ids.extend(online_matches)
                 else:
-                    offline_match = None
-                    for u in self.all_users:
-                        parts = u.split("|")
-                        if parts[0].lower() == logic.lower() or (len(parts) > 2 and parts[2].lower() == logic.lower()):
-                            offline_match = u
-                            break
+                    offline_match = next((u for u in self.all_users if _matches_user(u, logic)), None)
                     matching_full_ids.append(offline_match if offline_match else logic)
 
             display_cat = cat
@@ -1387,6 +1392,19 @@ class MainWindow(QMainWindow):
                 self.group_view.clear()
                 self._start_ws()
 
+    def _change_server(self):
+        global HOST
+        dlg = ConfigDialog(self, current_host=HOST)
+        if dlg.exec() == QDialog.Accepted:
+            new_host = dlg.get_ip()
+            if new_host and new_host != HOST:
+                save_config(new_host)
+                HOST = new_host
+                if hasattr(self, 'ws') and self.ws:
+                    self.ws.stop()
+                    self.ws.wait()
+                self._start_ws()
+
 
 # ═══════════════════════════════════════════════════════════════
 # Launch
@@ -1414,17 +1432,10 @@ if __name__ == "__main__":
     app.setApplicationName("Office Messenger")
     app.setStyle("Fusion")
 
-    if not HOST:
-        dialog = ConfigDialog()
-        if dialog.exec() == QDialog.Accepted:
-            new_host = dialog.get_ip()
-            if new_host:
-                save_config(new_host)
-                HOST = new_host
-            else:
-                sys.exit(0)
-        else:
-            sys.exit(0)
+    if "--server" in sys.argv:
+        idx = sys.argv.index("--server")
+        if idx + 1 < len(sys.argv) and sys.argv[idx + 1].strip():
+            HOST = sys.argv[idx + 1].strip()
 
     # Fetch room name from server and update UNIQUE_ID
     room_name = COMPUTER_NAME
@@ -1440,7 +1451,6 @@ if __name__ == "__main__":
         except Exception as e:
             print(f"Could not load locations: {e}")
             
-    SHARED_ACCOUNTS = ['reception', 'admin', 'nurse', 'officenurse', 'office']
     if WIN_USERNAME.lower() in SHARED_ACCOUNTS:
         login = LoginDialog()
         if login.exec() == QDialog.Accepted:
