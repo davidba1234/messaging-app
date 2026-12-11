@@ -146,36 +146,43 @@ Groups are managed centrally on the server via the `groups.json` file. The clien
 
 GitHub (`davidba1234/messaging-app`, branch `main`) is the central source of truth between your development machine (NUC), the Linux server VM, and the Windows client build folder.
 
-### 1. Making Code Changes (on the NUC)
-Before editing, pull the latest changes (including any version bumps from Windows client builds):
+### 1. Making Changes (Code, `groups.json`, or `locations.json`)
+From your local PC, open a terminal in the repository folder and pull the latest changes first (including any version bumps from Windows client builds):
 ```bash
+cd /home/david/code/OfficeMessenger
 git pull origin main
 ```
-After making and testing your changes, commit and push them to GitHub:
+After making your changes (e.g., to `server/groups.json`, `server/locations.json`, or server/client code), check what changed, stage, commit, and push to GitHub (`origin` -> `https://github.com/davidba1234/messaging-app.git`, branch `main`):
 ```bash
-git add <changed-files>
+git status
+git add server/groups.json server/locations.json   # or: git add <changed-files>  (or: git add -A)
 git commit -m "Describe your change"
 git push origin main
 ```
 
+> **Note:** When you only edit `server/groups.json` or `server/locations.json`, you only need to push to GitHub and update the server VM (Step 2 below). You do **not** need to rebuild or redeploy the Windows client `.exe`.
+
 ### 2. Updating the Server (Linux VM `10.0.1.247`)
 Whenever `server/` files (such as `message_server.py`, `groups.json`, or `locations.json`) are updated on GitHub:
-1. Connect to the work VPN from the NUC:
-   ```bash
-   sudo systemctl start netbird
-   sudo netbird up --disable-dns
-   ```
-2. SSH into the server VM:
+1. **Connect to the work network (only if remote):**
+   - **On the work network:** Skip NetBird/VPN and go straight to Step 2.
+   - **Outside the work network (e.g., from home):** Start NetBird first:
+     ```bash
+     sudo systemctl start netbird
+     sudo netbird up --disable-dns
+     ```
+2. **SSH into the server VM:**
    ```bash
    ssh -p 2270 david@10.0.1.247
    ```
-3. Run the sync command, which pulls `origin/main` into `/opt/office-messenger/server` and rebuilds/restarts the Docker container:
+3. **Run the sync command**, which pulls `origin/main` into `/opt/office-messenger/server` and rebuilds/restarts the Docker container:
    ```bash
    messenger-sync
    ```
-4. Exit the VM and disconnect NetBird when finished:
+4. **Exit the VM** (and disconnect NetBird if you used it):
    ```bash
    exit
+   # Only if you started NetBird in Step 1:
    sudo netbird down
    ```
 
