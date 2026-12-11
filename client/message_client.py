@@ -555,10 +555,15 @@ class MainWindow(QMainWindow):
         self.tray.setContextMenu(menu)
         self.tray.activated.connect(
             lambda r: self._raise()
-            if r == QSystemTrayIcon.DoubleClick else None
+            if r in (QSystemTrayIcon.DoubleClick, QSystemTrayIcon.Trigger) else None
         )
         self.tray.setToolTip(f"Office Messenger — {USERNAME}")
         self.tray.show()
+
+    def _refresh_tray(self):
+        if hasattr(self, 'tray') and self.tray:
+            self.tray.hide()
+            self.tray.show()
 
     # ── websocket ────────────────────────────────────────────
 
@@ -589,11 +594,15 @@ class MainWindow(QMainWindow):
             self.ws.stop()
             self.ws.wait(1000)
             self.ws = None
+        if getattr(self, '_session_replaced', False):
+            QApplication.quit()
+            return
         self.status.setText("💤 Session Locked")
         self.status.setStyleSheet("color:#888;")
 
     def _on_session_resumed(self):
         self._session_locked = False
+        self._refresh_tray()
         if not hasattr(self, 'ws') or not self.ws:
             self._start_ws()
 
@@ -622,9 +631,13 @@ class MainWindow(QMainWindow):
 
     def _on_session_replaced(self, reason: str):
         self._session_replaced = True
+        if getattr(self, '_session_locked', False):
+            self._quit()
+            return
         self.status.setText(f"⚠️ Disconnected — {reason}")
         self.status.setStyleSheet("color:#e67e22;font-weight:bold;")
         self._update_send_permission()
+        self._refresh_tray()
         if hasattr(self, 'tray') and self.tray:
             self.tray.showMessage(
                 "Office Messenger",
@@ -1307,26 +1320,45 @@ class MainWindow(QMainWindow):
 
     # ── window management ────────────────────────────────────
 
-    def _raise(self):
+    def _raise(self, from_external_launch: bool = False):
+        self._refresh_tray()
         self.show()
         if self.isMinimized():
-            self.setWindowState(Qt.WindowNoState)
+            self.setWindowState(self.windowState() & ~Qt.WindowMinimized | Qt.WindowActive)
             self.showNormal()
+        # Briefly set WindowStaysOnTopHint if needed or use Windows API to bypass foreground lock
+        try:
+            hwnd = int(self.winId())
+            ctypes.windll.user32.ShowWindow(hwnd, 9)  # SW_RESTORE = 9
+            ctypes.windll.user32.SetForegroundWindow(hwnd)
+        except Exception:
+            pass
         self.activateWindow()
         self.raise_()
+
+        if getattr(self, '_session_replaced', False):
+            if WIN_USERNAME.lower() in ('reception', 'admin', 'nurse', 'officenurse', 'office'):
+                QTimer.singleShot(100, self._switch_user)
+            elif from_external_launch:
+                # Individual account re-launching the app on this PC: automatically reconnect here
+                if hasattr(self, 'ws') and self.ws:
+                    self.ws.stop()
+                    self.ws.wait(1000)
+                self._start_ws()
 
     def closeEvent(self, ev: QCloseEvent):
         ev.ignore()
         self.hide()
         self.tray.showMessage(
             "Office Messenger",
-            "Still running — double-click the tray icon to open.",
+            "Still running — click the tray icon or launch the shortcut to open.",
             QSystemTrayIcon.Information, 3000,
         )
 
     def _quit(self):
-        self.ws.stop()
-        self.ws.wait(3000)
+        if hasattr(self, 'ws') and self.ws:
+            self.ws.stop()
+            self.ws.wait(3000)
         QApplication.quit()
 
     def _switch_user(self):
@@ -1364,9 +1396,18 @@ if __name__ == "__main__":
     app = QApplication(sys.argv)
     
     from PyQt5.QtCore import QSharedMemory
-    shared_mem = QSharedMemory(f"OfficeMessengerApp_{WIN_USERNAME}")
-    if not shared_mem.create(1):
-        QMessageBox.warning(None, "Office Messenger", "Office Messenger is already running on this account. Please check your system tray to open it, or use Switch User within the app.")
+    from PyQt5.QtNetwork import QLocalServer, QLocalSocket
+
+    ipc_key = f"OfficeMessengerApp_{WIN_USERNAME}"
+
+    # First check if an instance is already listening and tell it to show its window
+    probe_socket = QLocalSocket()
+    probe_socket.connectToServer(ipc_key)
+    if probe_socket.waitForConnected(500):
+        probe_socket.write(b"SHOW")
+        probe_socket.flush()
+        probe_socket.waitForBytesWritten(500)
+        probe_socket.disconnectFromServer()
         sys.exit(0)
 
     app.setQuitOnLastWindowClosed(False)
@@ -1412,8 +1453,35 @@ if __name__ == "__main__":
         else:
             sys.exit(0)
 
+    # Acquire single-instance lock & start local IPC server after dialogs succeed
+    shared_mem = QSharedMemory(ipc_key)
+    if not shared_mem.create(1):
+        # If another instance started while a dialog was open, wake it up and exit
+        retry_sock = QLocalSocket()
+        retry_sock.connectToServer(ipc_key)
+        if retry_sock.waitForConnected(500):
+            retry_sock.write(b"SHOW")
+            retry_sock.flush()
+            retry_sock.waitForBytesWritten(500)
+            retry_sock.disconnectFromServer()
+            sys.exit(0)
+
     UNIQUE_ID = f"{USERNAME}|{room_name}|{WIN_USERNAME}"
 
     win = MainWindow()
+
+    local_server = QLocalServer()
+    QLocalServer.removeServer(ipc_key)
+    local_server.listen(ipc_key)
+
+    def _on_new_instance_connection():
+        conn = local_server.nextPendingConnection()
+        if conn:
+            conn.waitForReadyRead(200)
+            conn.close()
+        win._raise(from_external_launch=True)
+
+    local_server.newConnection.connect(_on_new_instance_connection)
+
     win.show()
     sys.exit(app.exec())

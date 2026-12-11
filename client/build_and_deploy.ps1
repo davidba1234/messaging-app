@@ -50,7 +50,14 @@ Write-Host "Compiling OfficeMessenger $newVersion..." -ForegroundColor Yellow
 
 # 5. Deployment & Cleanup
 if ($LASTEXITCODE -eq 0) {
-    Copy-Item -Path "$localOutputDir\message_client.exe" -Destination "$networkDestination\message_client.exe" -Force
+    try {
+        Copy-Item -Path "$localOutputDir\message_client.exe" -Destination "$networkDestination\message_client.exe" -Force -ErrorAction Stop
+    } catch {
+        Write-Host "File in use on network share; rotating to message_client.exe.old..." -ForegroundColor Yellow
+        Remove-Item -Path "$networkDestination\message_client.exe.old" -Force -ErrorAction SilentlyContinue
+        Rename-Item -Path "$networkDestination\message_client.exe" -NewName "message_client.exe.old" -Force
+        Copy-Item -Path "$localOutputDir\message_client.exe" -Destination "$networkDestination\message_client.exe" -Force
+    }
     
     # Clean up PyInstaller temporary files
     Write-Host "Cleaning up build artifacts..." -ForegroundColor Gray
